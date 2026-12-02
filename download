@@ -1,0 +1,9 @@
+# Секреты и локальные данные — не коммитить
+.env
+certs/*.pem
+certs/*.key
+certs-le/
+backups/*
+!backups/.gitkeep
+certbot-www/*
+!certbot-www/.gitkeep
