@@ -1,0 +1,143 @@
+# =============================================================================
+# EE-bali — интернет-магазин косметики: Nginx (HTTPS + балансировка) →
+#           2 инстанса PrestaShop (app1, app2) → MariaDB
+#
+#   internet ──443/80──> nginx ──> app1 ─┐
+#                                 └> app2 ─┴──> db (MariaDB, том db_data)
+#
+# Запуск:  cp .env.example .env  (заполнить)  →  ./scripts/gen-selfsigned-cert.sh
+#          →  docker compose up -d
+# Подробности — docs/ADMIN_MANUAL.md
+# =============================================================================
+name: ee-bali
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"   # ротация логов контейнеров: 5 файлов по 10 МБ на сервис
+    max-file: "5"
+
+# Общая часть обоих инстансов приложения (чтобы app1 и app2 не расходились)
+x-app-env: &app-env
+  # --- связка с БД ---
+  DB_SERVER: db                       # имя сервиса БД в этой Docker-сети
+  DB_NAME: ${DB_NAME:-ee_bali}
+  DB_USER: ${DB_USER:-ee_bali}
+  DB_PASSWD: ${DB_PASSWD:?Заполните DB_PASSWD в .env}
+  DB_PREFIX: ${DB_PREFIX:-ps_}
+  PS_INSTALL_DB: "0"                  # БД создаёт MariaDB (MARIADB_DATABASE), не приложение
+  PS_ERASE_DB: "0"                    # никогда не стирать БД при старте
+  # --- магазин ---
+  PS_DOMAIN: ${PS_DOMAIN:-localhost}
+  PS_ENABLE_SSL: ${PS_ENABLE_SSL:-1}
+  PS_LANGUAGE: ${PS_LANGUAGE:-en}
+  PS_COUNTRY: ${PS_COUNTRY:-EE}
+  PS_FOLDER_ADMIN: ${PS_FOLDER_ADMIN:-admin-ee-bali}
+  PS_FOLDER_INSTALL: ${PS_FOLDER_INSTALL:-install-ee-bali}
+  PS_DEV_MODE: ${PS_DEV_MODE:-0}
+  ADMIN_MAIL: ${ADMIN_MAIL:-admin@ee-bali.local}
+  ADMIN_PASSWD: ${ADMIN_PASSWD:?Заполните ADMIN_PASSWD в .env}
+
+x-app: &app
+  image: ${APP_IMAGE:-prestashop/prestashop:8-apache}
+  restart: unless-stopped
+  logging: *default-logging
+  networks: [frontend, backend]
+  volumes:
+    # Один общий том с файлами магазина (код, модули, картинки товаров, конфиг):
+    # оба инстанса видят одни и те же загрузки и настройки.
+    - psdata:/var/www/html
+    # Apache за прокси: считать запрос HTTPS, если Nginx передал X-Forwarded-Proto: https
+    - ./apache/behind-proxy.conf:/etc/apache2/conf-enabled/behind-proxy.conf:ro
+  healthcheck:
+    # Apache стартует только после установки/инициализации, поэтому healthy = магазин готов
+    test: ["CMD-SHELL", "curl -fsS -o /dev/null http://localhost/ || exit 1"]
+    interval: 15s
+    timeout: 5s
+    retries: 5
+    start_period: 600s   # запас на первую установку PrestaShop
+
+services:
+  # ---------------------------------------------------------------- БАЗА ДАННЫХ
+  db:
+    image: ${DB_IMAGE:-mariadb:10.11}
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      # Эти значения применяются только при первой инициализации тома db_data
+      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWD:?Заполните DB_ROOT_PASSWD в .env}
+      MARIADB_DATABASE: ${DB_NAME:-ee_bali}
+      MARIADB_USER: ${DB_USER:-ee_bali}
+      MARIADB_PASSWORD: ${DB_PASSWD:?Заполните DB_PASSWD в .env}
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+    volumes:
+      - db_data:/var/lib/mysql
+    networks: [backend]          # наружу (в т.ч. на хост) порт БД НЕ публикуется
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  # ------------------------------------------------------- ПРИЛОЖЕНИЕ, ИНСТАНС 1
+  app1:
+    <<: *app
+    container_name: ee-bali-app1
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      <<: *app-env
+      # Только app1 выполняет автоустановку (см. PS_INSTALL_AUTO в .env)
+      PS_INSTALL_AUTO: ${PS_INSTALL_AUTO:-1}
+
+  # ------------------------------------------------------- ПРИЛОЖЕНИЕ, ИНСТАНС 2
+  app2:
+    <<: *app
+    container_name: ee-bali-app2
+    depends_on:
+      db:
+        condition: service_healthy
+      app1:
+        condition: service_healthy   # app2 стартует, когда app1 уже всё установил в общий том
+    environment:
+      <<: *app-env
+      PS_INSTALL_AUTO: "0"           # app2 никогда не устанавливает магазин
+
+  # --------------------------------------------- NGINX: HTTPS + БАЛАНСИРОВЩИК
+  nginx:
+    image: ${NGINX_IMAGE:-nginx:1.28-alpine}
+    container_name: ee-bali-nginx
+    restart: unless-stopped
+    logging: *default-logging
+    depends_on:
+      app1:
+        condition: service_healthy
+      app2:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./certs:/etc/nginx/certs:ro            # fullchain.pem + privkey.pem
+      - ./certbot-www:/var/www/certbot:ro      # для проверки домена Let's Encrypt
+    networks: [frontend]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/nginx-health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+networks:
+  frontend:            # nginx <-> приложения (+ выход приложений в интернет)
+  backend:
+    internal: true     # приложения <-> БД; без доступа в интернет и снаружи
+
+volumes:
+  psdata:              # файлы магазина (общий для app1 и app2)
+  db_data:             # данные MariaDB
