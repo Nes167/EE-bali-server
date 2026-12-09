@@ -1,311 +1,358 @@
+```markdown
 # EE-bali — Admin Manual
 
-Инструкция администратора интернет-магазина косметики EE-bali: запуск, перезапуск, логи и проверки.
-Все команды выполняются из корня репозитория (там, где лежит `docker-compose.yml`).
+EE-bali kosmeetika-veebipoe administraatori juhend: käivitamine, taaskäivitamine, logid ja kontrollid.
+Kõik käsud käivitatakse hoidla juurkaustast (seal, kus asub `docker-compose.yml`).
 
-## 1. Как устроена система
+## 1. Kuidas süsteem on üles ehitatud
+
 
 ```
-Браузер ──HTTPS :443──►  nginx  ──►  app1 (PrestaShop + Apache) ─┐
-         (HTTP :80 → 301 на HTTPS)  └►  app2 (PrestaShop + Apache) ─┴─►  db (MariaDB)
-                                          │                                 │
-                                    том psdata (общие файлы)          том db_data
+
+Brauser ──HTTPS :443──►  nginx  ──►  app1 (PrestaShop + Apache) ─┐
+(HTTP :80 → 301 HTTPS-ile) └►  app2 (PrestaShop + Apache) ─┴─►  db (MariaDB)
+│                                 │
+maht psdata (ühised failid)      maht db_data
+
 ```
 
-| Сервис | Контейнер | Назначение |
+| Teenus | Konteiner | Otstarve |
 |---|---|---|
-| `nginx` | `ee-bali-nginx` | Единственная публичная точка входа. Терминирует HTTPS, распределяет запросы между `app1` и `app2` (`least_conn`), при сбое инстанса прозрачно переключает запрос на второй. |
-| `app1`, `app2` | `ee-bali-app1`, `ee-bali-app2` | Два одинаковых экземпляра магазина (готовый образ PrestaShop 8 + Apache). Используют общий том `psdata` (код, модули, картинки товаров, конфигурация) и одну БД. |
-| `db` | — | MariaDB 10.11: товары, заказы, клиенты. Порт наружу не публикуется, доступна только приложениям. |
+| `nginx` | `ee-bali-nginx` | Ainus avalik sisenemispunkt. Termindeerib HTTPS-i, jaotab päringuid `app1` ja `app2` vahel (`least_conn`), ühe eksemplari tõrke korral suunab päringu läbipaistvalt teisele. |
+| `app1`, `app2` | `ee-bali-app1`, `ee-bali-app2` | Kaks identset poe eksemplari (valmis tõmmis PrestaShop 8 + Apache). Kasutavad ühist mahtu `psdata` (kood, moodulid, tootepildid, seadistus) ja ühte andmebaasi. |
+| `db` | — | MariaDB 10.11: tooted, tellimused, kliendid. Porti väljapoole ei avaldata, ligipääs on ainult rakendustel. |
 
-Сети: `frontend` (nginx ↔ приложения) и `backend` (приложения ↔ БД, `internal`: из неё нет выхода в интернет).
-Тома: `psdata` (файлы магазина) и `db_data` (данные БД) — **это единственные места с данными**, их нужно бэкапить.
+Võrgud: `frontend` (nginx ↔ rakendused) ja `backend` (rakendused ↔ andmebaas, `internal`: sellest puudub väljapääs internetti).
+Mahud: `psdata` (poe failid) ja `db_data` (andmebaasi andmed) — **need on ainsad andmeid sisaldavad kohad**, neid tuleb varundada.
 
-Сессии клиентов PrestaShop хранит в зашифрованных cookie, поэтому «липкие» сессии на балансировщике не нужны: любой инстанс обслужит любой запрос.
+PrestaShop hoiab klientide seansse krüpteeritud küpsistes, seega pole koormusjaoturis „kleepuvaid“ seansse vaja: iga eksemplar teenindab iga päringut.
 
-## 2. Требования
+## 2. Nõuded
 
-- Linux-сервер (или ПК) с Docker Engine и плагином Docker Compose v2 (`docker compose version`).
-- Свободные порты **80** и **443**.
-- 2 ГБ RAM и 5 ГБ диска минимум (для демо), доступ в интернет для скачивания образов.
-- Для боевого домена: DNS-запись `A`, указывающая на сервер, и открытые 80/443 в файрволе.
+- Linuxi server (või arvuti) koos Docker Engine'i ja Docker Compose v2 pluginaga (`docker compose version`).
+- Vabad pordid **80** ja **443**.
+- Vähemalt 2 GB RAM-i ja 5 GB kettaruumi (demokeskkonna jaoks), internetiühendus tõmmiste allalaadimiseks.
+- Toodangudomeeni jaoks: DNS-i `A`-kirje, mis osutab serverile, ning avatud pordid 80/443 tulemüüris.
 
-## 3. Первый запуск
+## 3. Esimene käivitamine
 
 ```bash
-# 1. Секреты и настройки
+# 1. Saladused ja seaded
 cp .env.example .env
 chmod 600 .env
-nano .env        # заполнить DB_PASSWD, DB_ROOT_PASSWD, ADMIN_PASSWD, PS_DOMAIN, PS_FOLDER_ADMIN
+nano .env        # täita DB_PASSWD, DB_ROOT_PASSWD, ADMIN_PASSWD, PS_DOMAIN, PS_FOLDER_ADMIN
+
 ```
 
-Пароли генерируйте так (без спецсимволов, которые ломают `.env`):
+Genereerige paroolid nii (ilma erimärkideta, mis rikuvad `.env` faili):
 `openssl rand -base64 24 | tr -d '/+=' | cut -c1-24`
 
 ```bash
-# 2. Сертификат для HTTPS (самоподписанный, для демо; боевой — см. раздел 8)
-./scripts/gen-selfsigned-cert.sh localhost        # подставьте значение PS_DOMAIN
+# 2. HTTPS-sertifikaat (iseallkirjastatud, demoks; toodangu jaoks vt jaotist 8)
+./scripts/gen-selfsigned-cert.sh localhost        # asendage PS_DOMAIN väärtusega
 
-# 3. Запуск всей системы
+# 3. Kogu süsteemi käivitamine
 docker compose up -d
 
-# 4. Следим за установкой магазина (первый раз — 3–10 минут)
+# 4. Poe paigaldamise jälgimine (esimesel korral 3–10 minutit)
 docker compose logs -f app1
+
 ```
 
-Что происходит: стартует `db` → `app1` устанавливает PrestaShop в БД и общий том → `app2` стартует, когда `app1` стал `healthy` → последним стартует `nginx`. Пока `app1` в статусе `starting`, это нормально.
+Mis toimub: käivitub `db` → `app1` paigaldab PrestaShopi andmebaasi ja ühisesse mahtu → `app2` käivitub, kui `app1` on muutunud `healthy` olekusse → viimasena käivitub `nginx`. Kuni `app1` on olekus `starting`, on see normaalne.
 
 ```bash
-# 5. Убедиться, что всё поднялось
-docker compose ps          # у всех сервисов должно быть: running (healthy)
+# 5. Veenduge, et kõik on üleval
+docker compose ps          # kõigil teenustel peab olema: running (healthy)
+
 ```
 
-**6. После успешной установки** отключите автоустановку, чтобы она не запускалась при каждом пересоздании `app1`:
+**6. Pärast edukat paigaldamist** lülitage automaatpaigaldus välja, et see ei käivituks `app1` iga uuesti loomise korral:
 
 ```bash
 sed -i 's/^PS_INSTALL_AUTO=.*/PS_INSTALL_AUTO=0/' .env
 docker compose up -d app1
+
 ```
 
-(`PS_ERASE_DB=0` задан в compose, поэтому данные БД приложение не стирает ни при каких перезапусках.)
+(`PS_ERASE_DB=0` on määratud compose-failis, seega ei kustuta rakendus andmebaasi andmeid ühegi taaskäivituse käigus.)
 
-## 4. Адреса и доступ
+## 4. Aadressid ja ligipääs
 
-| Что | Адрес |
-|---|---|
-| Магазин | `https://<PS_DOMAIN>/` |
-| Админка магазина | `https://<PS_DOMAIN>/<PS_FOLDER_ADMIN>/` (логин `ADMIN_MAIL`, пароль `ADMIN_PASSWD` из `.env`) |
-| Проверка nginx | `http://<PS_DOMAIN>/nginx-health` → `ok` |
+| Mida | Aadress |
+| --- | --- |
+| Pood | `https://<PS_DOMAIN>/` |
+| Poe administraatorivaade | `https://<PS_DOMAIN>/<PS_FOLDER_ADMIN>/` (kasutajanimi `ADMIN_MAIL`, parool `ADMIN_PASSWD` failist `.env`) |
+| `nginx` kontroll | `http://<PS_DOMAIN>/nginx-health` → `ok` |
 
-С самоподписанным сертификатом браузер покажет предупреждение — подтвердите исключение. Для `curl` используйте ключ `-k`.
+Iseallkirjastatud sertifikaadi korral kuvab brauser hoiatuse — kinnitage erand. `curl`-i puhul kasutage võtit `-k`.
 
-Если домен изменился после установки: `PS_DOMAIN` в `.env` влияет только на установку. Новый адрес задаётся в админке: *Shop Parameters → Traffic & SEO → SEO & URLs → Set shop URL*.
+Kui domeen muutus pärast paigaldamist: `PS_DOMAIN` failis `.env` mõjutab ainult paigaldamist. Uus aadress määratakse administraatorivaates: *Shop Parameters → Traffic & SEO → SEO & URLs → Set shop URL*.
 
-## 5. Ежедневное управление
+## 5. Igapäevane haldus
 
-### Статус и ресурсы
+### Olek ja ressursid
+
 ```bash
-docker compose ps                  # состояние и health всех сервисов
-docker stats --no-stream           # CPU/RAM по контейнерам
-docker system df                   # место под образы, тома, логи
+docker compose ps                  # kõigi teenuste olek ja health
+docker stats --no-stream           # CPU/RAM konteinerite kaupa
+docker system df                   # ruumikulu tõmmistele, mahtudele, logidele
+
 ```
 
-### Остановка и запуск
+### Peatamine ja käivitamine
+
 ```bash
-docker compose stop                # остановить всё, данные сохраняются
-docker compose start               # запустить остановленное
-docker compose up -d               # создать/обновить и запустить всё (идемпотентно)
-docker compose down                # удалить контейнеры и сети, ТОМА (данные) остаются
-```
-> Никогда не используйте `docker compose down -v` на рабочей системе — флаг `-v` удаляет тома, то есть **базу и файлы магазина**.
+docker compose stop                # peatab kõik, andmed säilivad
+docker compose start               # käivitab peatatu
+docker compose up -d               # loob/uuendab ja käivitab kõik (idempotentne)
+docker compose down                # eemaldab konteinerid ja võrgud, MAHUD (andmed) jäävad alles
 
-### Перезапуск
+```
+
+> Ärge kunagi kasutage töösüsteemis käsku `docker compose down -v` — lipp `-v` kustutab mahud ehk **andmebaasi ja poe failid**.
+
+### Taaskäivitamine
+
 ```bash
-docker compose restart nginx       # только балансировщик
-docker compose restart app1        # один инстанс (магазин работает на app2)
-docker compose restart             # всё сразу (магазин недоступен на время старта)
+docker compose restart nginx       # ainult koormusjaotur
+docker compose restart app1        # üks eksemplar (pood töötab app2 peal)
+docker compose restart             # kõik korraga (pood on käivitamise ajal kättesaamatu)
+
 ```
 
-**Перезапуск без простоя (по очереди):**
+**Taaskäivitamine ilma katkestuseta (kordamööda):**
+
 ```bash
 docker compose restart app1
 until [ "$(docker inspect -f '{{.State.Health.Status}}' ee-bali-app1)" = healthy ]; do sleep 3; done
 docker compose restart app2
+
 ```
-Пока перезапускается один инстанс, `nginx` отправляет запросы на второй.
 
-### Изменение конфигурации
-- **`.env`** (пароли приложения, домен, образы): `docker compose up -d` пересоздаст затронутые контейнеры.
-  Исключение — пароли БД: MariaDB читает `DB_PASSWD`/`DB_ROOT_PASSWD` только при первой инициализации тома. Смена в `.env` без смены в самой БД даст `Access denied` (см. раздел 10).
-- **`nginx/nginx.conf`**: проверить и применить без простоя:
-  ```bash
-  docker compose exec nginx nginx -t           # проверка синтаксиса
-  docker compose exec nginx nginx -s reload    # применить
-  ```
-- **Сертификаты** (`certs/`): после замены файлов — `docker compose exec nginx nginx -s reload`.
+Kuni üks eksemplar taaskäivitub, suunab `nginx` päringud teisele.
 
-### Обновление образов
+### Seadistuse muutmine
+
+* **`.env`** (rakenduse paroolid, domeen, tõmmised): `docker compose up -d` loob mõjutatud konteinerid uuesti.
+Erandiks on andmebaasi paroolid: MariaDB loeb `DB_PASSWD`/`DB_ROOT_PASSWD` väärtusi ainult mahu esmasel initsialiseerimisel. Muutmine failis `.env` ilma andmebaasis muutmata põhjustab vea `Access denied` (vt jaotist 10).
+* **`nginx/nginx.conf`**: kontrollige ja rakendage ilma katkestuseta:
 ```bash
-docker compose pull                # скачать образы с теми тегами, что указаны в .env
-docker compose up -d --no-deps app1   # дождаться healthy
+docker compose exec nginx nginx -t           # süntaksikontroll
+docker compose exec nginx nginx -s reload    # rakendamine
+
+```
+
+
+* **Sertifikaadid** (`certs/`): pärast failide asendamist — `docker compose exec nginx nginx -s reload`.
+
+### Tõmmiste uuendamine
+
+```bash
+docker compose pull                # laadib alla tõmmised `.env` failis määratud märgenditega
+docker compose up -d --no-deps app1   # oodake kuni healthy
 docker compose up -d --no-deps app2
 docker compose up -d --no-deps nginx
-```
-Важно: файлы PrestaShop лежат в томе `psdata`, поэтому новый образ **не обновляет код уже установленного магазина**. Версию магазина обновляют штатными средствами PrestaShop (модуль 1-Click Upgrade) — предварительно сделайте бэкап (раздел 9). Через `pull` обновляются система, PHP/Apache и nginx.
 
-## 6. Логи
-
-Логи всех контейнеров пишутся в stdout/stderr и хранятся Docker с ротацией: **5 файлов по 10 МБ на сервис**. Время в логах — UTC.
-
-```bash
-docker compose logs -f --tail=100              # все сервисы в реальном времени
-docker compose logs -f nginx                   # только nginx (access + error)
-docker compose logs --since 30m app1 app2      # приложения за последние 30 минут
-docker compose logs --no-color nginx > /tmp/nginx.log   # выгрузка в файл
 ```
 
-Формат access-лога nginx содержит поля для разбора:
-`upstream=<ip:порт>` — какой инстанс ответил, `ust=` — его HTTP-статус, `urt=` — время ответа инстанса, `rt=` — полное время запроса.
+Tähtis: PrestaShopi failid asuvad mahus `psdata`, seega ei uuenda uus tõmmis **juba paigaldatud poe koodi**. Poe versiooni uuendatakse PrestaShopi enda vahenditega (moodul 1-Click Upgrade) — tehke eelnevalt varukoopia (jaotis 9). `pull`-iga uuenevad süsteem, PHP/Apache ja nginx.
 
-Полезные выборки:
+## 6. Logid
+
+Kõigi konteinerite logid kirjutatakse stdout/stderr-i ja Docker hoiab neid rotatsiooniga: **5 faili suurusega 10 MB teenuse kohta**. Aeg logides on UTC.
+
 ```bash
-docker compose logs nginx | grep -E '" 5[0-9]{2} '        # ответы 5xx
-docker compose logs nginx | grep -o 'upstream=[0-9.:]*' | sort | uniq -c   # распределение запросов по инстансам
-docker compose logs nginx | grep -E '\[(error|crit|emerg)\]'               # ошибки nginx
-docker compose logs db | grep -iE 'error|warn'                             # ошибки БД
+docker compose logs -f --tail=100              # kõik teenused reaalajas
+docker compose logs -f nginx                   # ainult nginx (access + error)
+docker compose logs --since 30m app1 app2      # rakendused viimase 30 minuti jooksul
+docker compose logs --no-color nginx > /tmp/nginx.log   # väljavõte faili
+
 ```
 
-Журналы самого PrestaShop (ошибки PHP, исключения): `docker compose exec app1 ls /var/www/html/var/logs` и админка → *Advanced Parameters → Logs*.
+`nginx`-i access-logi vorming sisaldab analüüsivälju:
+`upstream=<ip:port>` — milline eksemplar vastas, `ust=` — selle HTTP-olek, `urt=` — eksemplari vastamisaeg, `rt=` — päringu koguaeg.
 
-## 7. Проверки
-
-### 7.1. Чек-лист «система здорова» (1 минута)
-
-| № | Проверка | Команда | Ожидаемый результат |
-|---|---|---|---|
-| 1 | Контейнеры | `docker compose ps` | `db`, `app1`, `app2`, `nginx` — `running (healthy)` |
-| 2 | HTTP → HTTPS | `curl -sI http://localhost/ \| head -1` | `HTTP/1.1 301 Moved Permanently` |
-| 3 | Магазин по HTTPS | `curl -skI https://localhost/ \| head -1` | `HTTP/2 200` (или `301/302` на канонический адрес) |
-| 4 | Оба инстанса в работе | `for i in $(seq 10); do curl -sk -o /dev/null -D - https://localhost/ \| grep -i '^x-upstream'; done` | в ответах встречаются **два разных** адреса |
-| 5 | Каждый инстанс отвечает | `docker compose exec app1 curl -sI http://localhost/ \| head -1` (то же для `app2`) | `HTTP/1.1 200` / `30x` |
-| 6 | БД жива | `docker compose exec db healthcheck.sh --connect --innodb_initialized; echo $?` | `0` |
-| 7 | Данные на месте | `docker compose exec db sh -c 'mariadb -u"$MARIADB_USER" -p"$MARIADB_PASSWORD" "$MARIADB_DATABASE" -e "SELECT COUNT(*) AS products FROM ps_product;"'` | число товаров (при `DB_PREFIX` ≠ `ps_` подставьте свой префикс) |
-| 8 | Конфиг nginx | `docker compose exec nginx nginx -t` | `syntax is ok` / `test is successful` |
-| 9 | Срок сертификата | `echo \| openssl s_client -connect localhost:443 -servername localhost 2>/dev/null \| openssl x509 -noout -subject -dates` | `notAfter` не ближе 14 дней |
-| 10 | Место на диске | `df -h /var/lib/docker; docker system df` | свободно > 20 % |
-
-Вместо `localhost` подставьте ваш `PS_DOMAIN`. Для проверки 4 на сервере с настоящим доменом `-k` не нужен.
-
-### 7.2. Проверка отказоустойчивости (для демо)
-
-Цель: при остановке одного инстанса магазин продолжает отвечать.
+Kasulikud päringud:
 
 ```bash
-# Окно 1: непрерывные запросы раз в секунду, печатаем код ответа и инстанс
+docker compose logs nginx | grep -E '" 5[0-9]{2} '        # 5xx vastused
+docker compose logs nginx | grep -o 'upstream=[0-9.:]*' | sort | uniq -c   # päringute jaotus eksemplaride vahel
+docker compose logs nginx | grep -E '[(error|crit|emerg)]'               # nginx-i vead
+docker compose logs db | grep -iE 'error|warn'                             # andmebaasi vead
+
+```
+
+PrestaShopi enda logid (PHP vead, erandid): `docker compose exec app1 ls /var/www/html/var/logs` ja administraatorivaates → *Advanced Parameters → Logs*.
+
+## 7. Kontrollid
+
+### 7.1. Kiirkontroll „süsteem on terve“ (1 minut)
+
+| Nr | Kontroll | Käsk | Oodatav tulemus |
+| --- | --- | --- | --- |
+| 1 | Konteinerid | `docker compose ps` | `db`, `app1`, `app2`, `nginx` — `running (healthy)` |
+| 2 | HTTP → HTTPS | `curl -sI http://localhost/ | head -1` | `HTTP/1.1 301 Moved Permanently` |
+| 3 | Pood HTTPS-i kaudu | `curl -skI https://localhost/ | head -1` | `HTTP/2 200` (või `301`/`302` kanoonilisele aadressile) |
+| 4 | Mõlemad eksemplarid töös | `for i in $(seq 10); do curl -sk -o /dev/null -D - https://localhost/ | grep -i '^x-upstream'; done` | vastustes esineb **kaks erinevat** aadressi |
+| 5 | Iga eksemplar vastab | `docker compose exec app1 curl -sI http://localhost/ | head -1` (sama `app2` jaoks) | `HTTP/1.1 200` / `30x` |
+| 6 | Andmebaas elus | `docker compose exec db healthcheck.sh --connect --innodb_initialized; echo $?` | `0` |
+| 7 | Andmed paigas | `docker compose exec db sh -c 'mariadb -u"$MARIADB_USER" -p"$MARIADB_PASSWORD" "$MARIADB_DATABASE" -e "SELECT COUNT(*) AS products FROM ps_product;"'` | toodete arv (kui `DB_PREFIX` ≠ `ps_`, asendage oma eesliide) |
+| 8 | `nginx` seadistus | `docker compose exec nginx nginx -t` | `syntax is ok` / `test is successful` |
+| 9 | Sertifikaadi kehtivus | `echo | openssl s_client -connect localhost:443 -servername localhost 2>/dev/null | openssl x509 -noout -subject -dates` | `notAfter` vähemalt 14 päeva kaugusel |
+| 10 | Kettaruum | `df -h /var/lib/docker; docker system df` | vaba ruumi > 20 % |
+
+Asendage `localhost` oma `PS_DOMAIN` väärtusega. Kontrollis 4 pole päris domeeniga serveris `-k` vajalik.
+
+### 7.2. Tõrketaluvuse kontroll (demoks)
+
+Eesmärk: ühe eksemplari peatamisel jätkab pood vastamist.
+
+```bash
+# Aken 1: pidevad päringud kord sekundis, trükime vastuse koodi ja eksemplari
 while true; do curl -sk -o /dev/null -w '%{http_code}\n' -D - https://localhost/ | grep -iE '^x-upstream|^[0-9]{3}$' | paste -sd' '; sleep 1; done
 
-# Окно 2:
-docker compose stop app1       # в окне 1 остаётся только адрес app2, коды 200/30x, без 502/503
-docker compose start app1      # через ~15–60 с в окне 1 снова появляются оба адреса
-docker compose stop app2       # то же в обратную сторону
+# Aken 2:
+docker compose stop app1       # aknas 1 jääb alles ainult app2 aadress, koodid 200/30x, ilma 502/503-ta
+docker compose start app1      # umbes 15–60 s pärast ilmuvad aknas 1 taas mõlemad aadressid
+docker compose stop app2       # sama vastupidises suunas
 docker compose start app2
+
 ```
-Также можно остановить инстанс во время открытой страницы каталога в браузере: следующий клик обслужит второй инстанс. Отдельно проверьте, что после `docker compose restart nginx` и `docker compose stop app1` + `docker compose restart nginx` система поднимается (nginx стартует даже при выключенном инстансе).
 
-> Что покрывает защита: падение/остановку/перезапуск **одного приложения**. Падение сервера целиком, сервиса `db` или `nginx` она не покрывает — для БД нужны репликация/HA-план и бэкапы (раздел 9).
+Eksemplari võib peatada ka siis, kui brauseris on avatud kataloogileht: järgmise klõpsu teenindab teine eksemplar. Kontrollige eraldi, et pärast `docker compose restart nginx` ning `docker compose stop app1` + `docker compose restart nginx` käivitub süsteem uuesti (nginx käivitub isegi siis, kui üks eksemplar on välja lülitatud).
 
-## 8. HTTPS-сертификаты
+> Mida kaitse katab: **ühe rakenduse** kokkukukkumist/peatamist/taaskäivitamist. Kogu serveri, `db` või `nginx`-i teenuse riket see ei kata — andmebaasi jaoks on vaja replikatsiooni/HA-plaani ja varukoopiaid (jaotis 9).
 
-### 8.1. Самоподписанный (разработка, демо)
-`./scripts/gen-selfsigned-cert.sh <домен или IP> [дней]` → создаёт `certs/fullchain.pem` и `certs/privkey.pem`. Затем `docker compose up -d` (или `nginx -s reload`, если nginx уже запущен). Скрипт не перезаписывает существующий сертификат — удалите файлы `certs/*.pem` вручную.
+## 8. HTTPS-sertifikaadid
 
-### 8.2. Let's Encrypt (боевой домен)
-Условия: `PS_DOMAIN` указывает на ваш сервер, порт 80 доступен из интернета, nginx уже запущен (он отдаёт проверочные файлы из `certbot-www/`).
+### 8.1. Iseallkirjastatud (arendus, demo)
+
+`./scripts/gen-selfsigned-cert.sh <domeen või IP> [päevade arv]` → loob `certs/fullchain.pem` ja `certs/privkey.pem`. Seejärel `docker compose up -d` (või `nginx -s reload`, kui nginx juba töötab). Skript ei kirjuta olemasolevat sertifikaati üle — kustutage failid `certs/*.pem` käsitsi.
+
+### 8.2. Let's Encrypt (toodangudomeen)
+
+Tingimused: `PS_DOMAIN` osutab teie serverile, port 80 on internetist ligipääsetav, nginx juba töötab (ta väljastab kontrollfaile kaustast `certbot-www/`).
 
 ```bash
-# Выпуск (подставьте домен и e-mail)
+# Väljastamine (asendage domeen ja e-post)
 docker run --rm \
   -v "$PWD/certs-le:/etc/letsencrypt" \
   -v "$PWD/certbot-www:/var/www/certbot" \
   certbot/certbot certonly --webroot -w /var/www/certbot \
   -d shop.example.ee --email admin@example.ee --agree-tos --no-eff-email
 
-# Подставить в nginx (cp -L разыменовывает симлинки certbot)
+# Paigaldamine nginx-i (cp -L viib sümbollingid tegelikeks failideks)
 cp -L certs-le/live/shop.example.ee/fullchain.pem certs/fullchain.pem
 cp -L certs-le/live/shop.example.ee/privkey.pem   certs/privkey.pem
 docker compose exec nginx nginx -t && docker compose exec nginx nginx -s reload
+
 ```
 
-Продление (сертификат живёт 90 дней; запускать раз в неделю по cron, обновляется только при сроке < 30 дней):
+Uuendamine (sertifikaat kehtib 90 päeva; käivitada kord nädalas cron-i kaudu, uuendatakse ainult siis, kui kehtivust on < 30 päeva):
+
 ```bash
 docker run --rm -v "$PWD/certs-le:/etc/letsencrypt" -v "$PWD/certbot-www:/var/www/certbot" certbot/certbot renew --webroot -w /var/www/certbot \
  && cp -L certs-le/live/shop.example.ee/fullchain.pem certs/fullchain.pem \
  && cp -L certs-le/live/shop.example.ee/privkey.pem certs/privkey.pem \
  && docker compose exec nginx nginx -s reload
+
 ```
-После того как настоящий сертификат работает, включите HSTS: раскомментируйте строку `Strict-Transport-Security` в `nginx/nginx.conf` и выполните `nginx -t` + `nginx -s reload`. Также удалите строку `add_header X-Upstream ...` (она нужна только для демо).
 
-## 9. Резервное копирование и восстановление (ручное)
+Kui päris sertifikaat töötab, lülitage sisse HSTS: kommenteerige lahti rida `Strict-Transport-Security` failis `nginx/nginx.conf` ja käivitage `nginx -t` + `nginx -s reload`. Samuti eemaldage rida `add_header X-Upstream ...` (see on vajalik ainult demoks).
 
-Автоматическое резервное копирование и HA-план ведёт Database Manager; ниже — ручные команды, которые всегда под рукой. Бэкапить нужно **оба** тома: БД и файлы магазина.
+## 9. Varundamine ja taastamine (käsitsi)
+
+Automaatset varundamist ja HA-plaani haldab Database Manager; allpool on käsitsi käsud, mis on alati käepärast. Varundada tuleb **mõlemad** mahud: andmebaas ja poe failid.
 
 ```bash
 mkdir -p backups
 STAMP=$(date +%F_%H%M)
 
-# База данных (консистентный дамп без остановки магазина)
+# Andmebaas (järjepidev tõmmis poodi peatamata)
 docker compose exec -T db sh -c 'exec mariadb-dump -uroot -p"$MARIADB_ROOT_PASSWORD" --single-transaction --routines --databases "$MARIADB_DATABASE"' \
   | gzip > "backups/db_$STAMP.sql.gz"
 
-# Файлы магазина (картинки товаров, модули, конфиг)
+# Poe failid (tootepildid, moodulid, seadistus)
 docker run --rm -v ee-bali_psdata:/data:ro -v "$PWD/backups:/backup" alpine \
   tar czf "/backup/psdata_$STAMP.tgz" -C /data .
 
 ls -lh backups/
+
 ```
 
-**Восстановление БД** (замещает текущие данные!):
+**Andmebaasi taastamine** (asendab praegused andmed!):
+
 ```bash
-gunzip -c backups/db_<метка>.sql.gz | docker compose exec -T db sh -c 'exec mariadb -uroot -p"$MARIADB_ROOT_PASSWORD"'
+gunzip -c backups/db_<märgend>.sql.gz | docker compose exec -T db sh -c 'exec mariadb -uroot -p"$MARIADB_ROOT_PASSWORD"'
 docker compose restart app1 app2
+
 ```
 
-**Восстановление файлов магазина:**
+**Poe failide taastamine:**
+
 ```bash
 docker compose stop app1 app2 nginx
 docker run --rm -v ee-bali_psdata:/data -v "$PWD/backups:/backup" alpine \
-  sh -c 'rm -rf /data/* /data/.[!.]* 2>/dev/null; tar xzf /backup/psdata_<метка>.tgz -C /data'
+  sh -c 'rm -rf /data/* /data/.[!.]* 2>/dev/null; tar xzf /backup/psdata_<märgend>.tgz -C /data'
 docker compose up -d
+
 ```
 
-**Обязательно проверьте бэкап хотя бы один раз:** разверните его на копии (другая папка/проект) и убедитесь, что магазин открывается и в каталоге есть товары. Храните копии вне сервера.
+**Kontrollige varukoopiat kindlasti vähemalt üks kord:** taastage see koopiale (teine kaust/projekt) ja veenduge, et pood avaneb ning kataloogis on tooted. Hoidke koopiaid väljaspool serverit.
 
-## 10. Диагностика проблем
+## 10. Probleemide diagnostika
 
-| Симптом | Вероятная причина | Что делать |
-|---|---|---|
-| `docker compose up` пишет `required variable ... is missing` | не заполнен `.env` | заполнить `DB_PASSWD`, `DB_ROOT_PASSWD`, `ADMIN_PASSWD` |
-| `nginx` в рестартах, в логах `cannot load certificate` | нет файлов в `certs/` | `./scripts/gen-selfsigned-cert.sh <домен>` или раздел 8.2 |
-| `Bind for 0.0.0.0:443 failed: port is already allocated` | порт занят (Apache/Nginx на хосте) | остановить стороннюю службу: `sudo ss -ltnp \| grep -E ':80\|:443'` |
-| Браузер: `502 Bad Gateway` | оба инстанса недоступны | `docker compose ps`; `docker compose logs --tail=50 app1 app2` |
-| `app1` долго `starting` | идёт установка; либо БД недоступна/неверный пароль | `docker compose logs -f app1`; ждать до 10 минут; проверить `docker compose ps db` |
-| `app1` стал `unhealthy` | установка завершилась ошибкой (нет сети для языкового пакета, неверные данные БД) | см. `logs app1`; при `PS_LANGUAGE`≠`en` попробовать `en`; затем `docker compose up -d app1` |
-| `Access denied for user` после смены пароля в `.env` | MariaDB применяет пароли только при создании тома | вернуть старый пароль в `.env` **или** сменить в БД: `docker compose exec db sh -c 'mariadb -uroot -p"$MARIADB_ROOT_PASSWORD" -e "ALTER USER \"$MARIADB_USER\"@\"%\" IDENTIFIED BY \"НОВЫЙ\";"'`, затем прописать тот же пароль в `.env` и выполнить `docker compose up -d` |
-| Бесконечные редиректы / страница без стилей / `http://`-ссылки | PrestaShop не видит HTTPS | проверить, что смонтирован `apache/behind-proxy.conf` (`docker compose exec app1 cat /etc/apache2/conf-enabled/behind-proxy.conf`) и в админке включено *Enable SSL* и *on all pages* |
-| Магазин открывается, но ссылки ведут на `localhost` / чужой домен | при установке указан другой `PS_DOMAIN` | *Shop Parameters → Traffic & SEO → SEO & URLs → Set shop URL* |
-| `413 Request Entity Too Large` | файл больше 64 МБ | увеличить `client_max_body_size` в `nginx.conf`, `nginx -s reload` (и `upload_max_filesize` в PHP) |
-| Все запросы идут на один инстанс | второй не `healthy` или выпал из пула (`max_fails`) | `docker compose ps`; `logs nginx \| grep -i upstream` |
-| `nginx: [emerg] unknown directive "http2"` / `invalid parameter "resolve"` | образ nginx старше 1.27.3 | в `.env` указать `NGINX_IMAGE=nginx:1.28-alpine` или новее |
-| Ничего не помогло | — | `docker compose logs --since 15m > /tmp/ee-bali.log` и передать лог разработчикам |
+| Sümptom | Tõenäoline põhjus | Mida teha |
+| --- | --- | --- |
+| `docker compose up` kirjutab `required variable ... is missing` | `.env` on täitmata | täita `DB_PASSWD`, `DB_ROOT_PASSWD`, `ADMIN_PASSWD` |
+| `nginx` taaskäivitub tsüklis, logides `cannot load certificate` | puuduvad failid kaustas `certs/` | `./scripts/gen-selfsigned-cert.sh <domeen>` või jaotis 8.2 |
+| `Bind for 0.0.0.0:443 failed: port is already allocated` | port on hõivatud (Apache/Nginx hostis) | peatada kolmanda osapoole teenus: `sudo ss -ltnp | grep -E ':80|:443'` |
+| Brauser: `502 Bad Gateway` | mõlemad eksemplarid pole kättesaadavad | `docker compose ps`; `docker compose logs --tail=50 app1 app2` |
+| `app1` on pikalt olekus `starting` | käib paigaldamine; või andmebaas pole kättesaadav / parool on vale | `docker compose logs -f app1`; oodata kuni 10 minutit; kontrollida `docker compose ps db` |
+| `app1` muutus olekusse `unhealthy` | paigaldamine lõppes veaga (pole võrku keelepaki jaoks, valed andmebaasi andmed) | vt `logs app1`; kui `PS_LANGUAGE` ≠ `en`, proovida `en`; seejärel `docker compose up -d app1` |
+| `Access denied for user` pärast parooli muutmist failis `.env` | MariaDB rakendab paroole ainult mahu loomisel | taastada vana parool failis `.env` **või** muuta andmebaasis: `docker compose exec db sh -c 'mariadb -uroot -p"$MARIADB_ROOT_PASSWORD" -e "ALTER USER \"$MARIADB_USER\"@\"%\" IDENTIFIED BY \"UUS\";"'`, seejärel kirjutada sama parool faili `.env` ja käivitada `docker compose up -d` |
+| Lõputud ümbersuunamised / leht ilma stiilideta / `http://`-lingid | PrestaShop ei näe HTTPS-i | kontrollida, et `apache/behind-proxy.conf` on külge haagitud (`docker compose exec app1 cat /etc/apache2/conf-enabled/behind-proxy.conf`) ja administraatorivaates on sisse lülitatud *Enable SSL* ja *on all pages* |
+| Pood avaneb, kuid lingid viivad `localhost`-ile / võõrale domeenile | paigaldamisel märgiti teine `PS_DOMAIN` | *Shop Parameters → Traffic & SEO → SEO & URLs → Set shop URL* |
+| `413 Request Entity Too Large` | fail on suurem kui 64 MB | suurendada `client_max_body_size` failis `nginx.conf`, `nginx -s reload` (ja `upload_max_filesize` PHP-s) |
+| Kõik päringud lähevad ühele eksemplarile | teine pole `healthy` või langes kogumist välja (`max_fails`) | `docker compose ps`; `logs nginx | grep -i upstream` |
+| `nginx: [emerg] unknown directive "http2"` / `invalid parameter "resolve"` | nginx-i tõmmis on vanem kui 1.27.3 | määrata failis `.env` `NGINX_IMAGE=nginx:1.28-alpine` või uuem |
+| Miski ei aidanud | — | `docker compose logs --since 15m > /tmp/ee-bali.log` ja edastada logi arendajatele |
 
-## 11. Полный сброс (опасно: удаляет данные)
+## 11. Täielik lähtestamine (ohtlik: kustutab andmed)
 
-Используйте только на тестовой среде или после проверенного бэкапа.
+Kasutage ainult testkeskkonnas või pärast kontrollitud varukoopiat.
+
 ```bash
-docker compose down -v          # контейнеры, сети и ТОМА (БД и файлы магазина)
-docker compose up -d            # чистая установка заново (PS_INSTALL_AUTO=1 в .env)
+docker compose down -v          # konteinerid, võrgud ja MAHUD (andmebaas ja poe failid)
+docker compose up -d            # puhas paigaldus otsast peale (PS_INSTALL_AUTO=1 failis .env)
+
 ```
 
-## 12. Чек-лист безопасности
+## 12. Turvalisuse kontrollnimekiri
 
-- [ ] `.env` не в Git (в `.gitignore`), права `600`, пароли уникальные и длинные.
-- [ ] Наружу открыты только 80 и 443; порт БД не публикуется (так настроено в compose).
-- [ ] Боевой домен работает с сертификатом Let's Encrypt, включён HSTS, срок сертификата отслеживается.
-- [ ] Папки админки и установщика переименованы (`PS_FOLDER_ADMIN`, `PS_FOLDER_INSTALL`); `PS_DEV_MODE=0`.
-- [ ] Удалена демо-строка `X-Upstream` из `nginx.conf` на боевом сервере.
-- [ ] Образы зафиксированы по тегам (не `latest`), обновления ставятся по разделу 5 после бэкапа.
-- [ ] Бэкапы БД и `psdata` делаются регулярно, хранятся вне сервера, восстановление проверено.
-- [ ] Пароль администратора магазина изменён с первоначального; включена двухфакторная защита, если доступна.
+* [ ] `.env` ei ole Gitis (on failis `.gitignore`), õigused `600`, paroolid on unikaalsed ja pikad.
+* [ ] Väljapoole on avatud ainult pordid 80 ja 443; andmebaasi porti ei avaldata (nii on seadistatud compose-failis).
+* [ ] Toodangudomeen töötab Let's Encrypti sertifikaadiga, HSTS on sisse lülitatud, sertifikaadi kehtivusaega jälgitakse.
+* [ ] Administraatori ja paigaldaja kaustad on ümber nimetatud (`PS_FOLDER_ADMIN`, `PS_FOLDER_INSTALL`); `PS_DEV_MODE=0`.
+* [ ] Toodanguserveris on eemaldatud demorida `X-Upstream` failist `nginx.conf`.
+* [ ] Tõmmised on fikseeritud märgenditega (mitte `latest`), uuendused paigaldatakse jaotise 5 järgi pärast varundamist.
+* [ ] Andmebaasi ja `psdata` varukoopiaid tehakse regulaarselt, neid hoitakse väljaspool serverit ja taastamist on kontrollitud.
+* [ ] Poe administraatori parool on esialgsest muudetud; võimaluse korral on sisse lülitatud kaheastmeline autentimine.
 
-## Приложение. Файлы репозитория
+## Lisa. Hoidla failid
 
-| Файл | Назначение |
-|---|---|
-| `docker-compose.yml` | описание сервисов, сетей и томов |
-| `.env.example` | шаблон настроек (копируется в `.env`) |
-| `nginx/nginx.conf` | HTTPS, балансировка `app1`/`app2`, failover, логи |
-| `apache/behind-proxy.conf` | сообщает PrestaShop, что снаружи используется HTTPS |
-| `scripts/gen-selfsigned-cert.sh` | самоподписанный сертификат для демо |
-| `certs/` | `fullchain.pem`, `privkey.pem` (не коммитятся) |
-| `certbot-www/` | папка проверки домена Let's Encrypt |
-| `backups/` | ручные бэкапы (не коммитятся) |
+| Fail | Otstarve |
+| --- | --- |
+| `docker-compose.yml` | teenuste, võrkude ja mahtude kirjeldus |
+| `.env.example` | seadete mall (kopeeritakse failiks `.env`) |
+| `nginx/nginx.conf` | HTTPS, `app1`/`app2` koormuse jaotamine, tõrkesiire, logid |
+| `apache/behind-proxy.conf` | annab PrestaShopile teada, et väljastpoolt kasutatakse HTTPS-i |
+| `scripts/gen-selfsigned-cert.sh` | iseallkirjastatud sertifikaat demoks |
+| `certs/` | `fullchain.pem`, `privkey.pem` (ei kommiita hoidlasse) |
+| `certbot-www/` | Let's Encrypti domeenikontrolli kaust |
+| `backups/` | käsitsi tehtud varukoopiad (ei kommiita hoidlasse) |
+
+```
+
+```
