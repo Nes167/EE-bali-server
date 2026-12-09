@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
-# Создаёт самоподписанный сертификат для Nginx (для разработки и демо).
-# Для боевого домена используйте Let's Encrypt — см. docs/ADMIN_MANUAL.md, раздел 8.
+# Loob Nginxi jaoks iseallkirjastatud sertifikaadi (arenduseks ja demoks).
+# Toodangu-domeeni jaoks kasuta Let's Encrypti — vt docs/ADMIN_MANUAL.md, jaotis 8.
 #
-# Использование:  ./scripts/gen-selfsigned-cert.sh [домен] [дней]
+# Kasutamine:  ./scripts/gen-selfsigned-cert.sh [domeen] [päevi]
 #   ./scripts/gen-selfsigned-cert.sh localhost
 #   ./scripts/gen-selfsigned-cert.sh shop.example.ee 365
-# Результат: certs/fullchain.pem и certs/privkey.pem
+# Tulemus: certs/fullchain.pem ja certs/privkey.pem
 set -euo pipefail
 
 DOMAIN="${1:-localhost}"
-DOMAIN="${DOMAIN%%:*}"          # отбросить порт, если передан localhost:8443
+DOMAIN="${DOMAIN%%:*}"          # eemalda port, kui on antud localhost:8443
 DAYS="${2:-365}"
 OUT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/certs"
 
-command -v openssl >/dev/null || { echo "Ошибка: не найден openssl" >&2; exit 1; }
+command -v openssl >/dev/null || { echo "Viga: openssl ei leitud" >&2; exit 1; }
 
 if [[ "$DOMAIN" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   SAN="IP:${DOMAIN},DNS:localhost"
@@ -24,7 +24,7 @@ else
 fi
 
 if [[ -e "$OUT_DIR/fullchain.pem" || -e "$OUT_DIR/privkey.pem" ]]; then
-  echo "Сертификат уже существует в $OUT_DIR. Удалите fullchain.pem и privkey.pem, чтобы создать новый." >&2
+  echo "Sertifikaat on kaustas $OUT_DIR juba olemas. Uue loomiseks kustuta fullchain.pem ja privkey.pem." >&2
   exit 1
 fi
 
@@ -35,5 +35,5 @@ openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days "$DAYS" \
   -addext "subjectAltName=${SAN}" 2>/dev/null
 chmod 600 "$OUT_DIR/privkey.pem"
 
-echo "Готово: $OUT_DIR/fullchain.pem, $OUT_DIR/privkey.pem (домен: ${DOMAIN}, ${DAYS} дн.)"
-echo "Браузер покажет предупреждение о самоподписанном сертификате — это ожидаемо."
+echo "Valmis: $OUT_DIR/fullchain.pem, $OUT_DIR/privkey.pem (domeen: ${DOMAIN}, ${DAYS} p)"
+echo "Brauser näitab iseallkirjastatud sertifikaadi kohta hoiatust — see on ootuspärane."
