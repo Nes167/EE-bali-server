@@ -1,4 +1,4 @@
-# Секреты и локальные данные — не коммитить
+# Saladused ja kohalikud andmed — mitte kommiitida
 .env
 certs/*.pem
 certs/*.key
