@@ -1,21 +1,21 @@
-Общее / Lead (Anastassia):
-Настроить репозиторий, права доступа участников и Kanban-доску (Done / In Progress)
-Поднять базовую среду / главный узел для запуска Docker Compose и проверить доступ по сети/домену
-Сделать скриншот Kanban-доски для защиты 2-й фазы
+#Üldine / Lead (Anastassia)
+-Seadistada hoidla, osalejate ligipääsuõigused ja Kanban-tahvel (Done / In Progress)
+-Püstitada baaskeskkond / peamine sõlm Docker Compose'i käivitamiseks ja kontrollida ligipääsu võrgu/domeeni kaudu
+-Teha Kanban-tahvlist ekraanipilt 2. faasi kaitsmiseks
 
-Мониторинг, логи и документация (Milana — ты):
-Нарисовать схему архитектуры (сети, порты, контейнеры, мониторинг/логи) для 2-й фазы
-Подготовить презентацию и материалы ко 2-й фазе (включая блок про использование ИИ и план тестов)
-Создать стартовый README.md и структуру документации в репозитории
-Настроить мониторинг и логи (Grafana + сбор метрик/логов) и собрать дашборд
-Провести проверку отказоустойчивости (остановка одного контейнера приложения) и оформить User Manual
+#Monitooring, logid ja dokumentatsioon (Milana)
+-Joonistada arhitektuuriskeem (võrgud, pordid, konteinerid, monitooring/logid) 2. faasi jaoks
+-Valmistada ette esitlus ja materjalid 2. faasiks (sh tehisintellekti kasutamise plokk ja testiplaan)
+-Luua algne README.md ja dokumentatsiooni struktuur hoidlas
+-Seadistada monitooring ja logid (Grafana + mõõdikute/logide kogumine) ning koostada armatuurlaud
+-Teha tõrketaluvuse kontroll (ühe rakenduse konteineri peatamine) ja vormistada User Manual
 
-Приложение и конфигурация (Mariia & Kirill):
-Выбрать готовый образ приложения магазина и подготовить .env.example + связку с БД
-Собрать docker-compose.yml и настроить nginx.conf (балансировка между двумя инстансами приложения + HTTPS)
-Подготовить Admin Manual (инструкцию по запуску, перезапуску, логам и проверкам)
+#Rakendus ja seadistus (Mariia & Kirill)
+-Valida poerakenduse valmis tõmmis ning valmistada ette .env.example + seos andmebaasiga
+-Koostada docker-compose.yml ja seadistada nginx.conf (koormuse jaotamine kahe rakenduse instantsi vahel + HTTPS)
+-Valmistada ette Admin Manual (käivitamise, taaskäivitamise, logide ja kontrollide juhend)
 
-База данных и бэкапы (Yelizaveta):
-Настроить контейнер базы данных и постоянное хранилище данных
-Написать скрипт автоматического резервного копирования и проверить восстановление из бэкапа
-Описать план высокой доступности (HA) / масштабирования и восстановления после сбоев ко 2-й фазе
+#Andmebaas ja varukoopiad (Yelizaveta)
+-Seadistada andmebaasi konteiner ja püsiv andmesalvestus
+-Kirjutada automaatse varundamise skript ja kontrollida taastamist varukoopiast
+-Kirjeldada kõrgkäideldavuse (HA) / skaleerimise ja tõrgetest taastamise plaan 2. faasiks
